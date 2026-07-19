@@ -1,0 +1,104 @@
+"""Single-user, fully-local RAG assistant — configuration.
+
+No secrets, no multi-user auth, no per-item ACL — you're the only user and you own
+all the docs, so that whole layer doesn't exist here. Everything points at a local
+Ollama and a local (or LAN) Qdrant.
+
+Settings resolve in this order: environment variable > local_settings.py > the
+generic default below. Run `python init.py` first if you haven't — it creates
+local_settings.py (gitignored, never committed) with your own values, starting
+with what you want your assistant to be called.
+"""
+import os
+
+try:
+    import local_settings as _local
+except ImportError:
+    _local = None
+
+
+def _get(key: str, default):
+    if key in os.environ:
+        return os.environ[key]
+    if _local is not None and hasattr(_local, key):
+        return getattr(_local, key)
+    return default
+
+
+ASSISTANT_NAME  = _get("ASSISTANT_NAME", "Assistant")
+# Optional freeform text appended to the system prompt — your own machine/preference
+# notes, if you want the assistant to have them on hand. Empty by default; set in
+# local_settings.py, not here.
+EXTRA_CONTEXT   = _get("EXTRA_CONTEXT", "")
+
+OLLAMA_BASE_URL = _get("OLLAMA_BASE_URL", "http://localhost:11434")
+ANSWER_MODEL    = _get("RAG_ANSWER_MODEL", "qwen3:14b")
+EMBED_MODEL     = _get("RAG_EMBED_MODEL", "nomic-embed-text")
+
+# Qdrant: defaults to a local instance. Point this at a LAN address instead if you're
+# running Qdrant on a separate machine (see README for that split-box setup).
+QDRANT_URL      = _get("RAG_QDRANT_URL", "http://localhost:6333")
+COLLECTION      = _get("RAG_COLLECTION", "home_docs")
+
+# Per-file content hashes from the last successful ingest, for incremental re-indexing.
+MANIFEST_PATH   = _get("RAG_MANIFEST_PATH",
+                       os.path.join(os.path.dirname(__file__), ".ingest_manifest.json"))
+
+# Local SQLite store: conversation history + ingest failure log (see db.py).
+# Small, structured, and durable — a different job than Qdrant's, so it stays separate.
+DB_PATH         = _get("RAG_DB_PATH", os.path.join(os.path.dirname(__file__), "assistant.db"))
+
+# Folders to index. All are merged into one collection. Set your own list in
+# local_settings.py (DOCS_DIRS = [...]) rather than editing this file directly —
+# that keeps your personal paths out of anything you might publish or share.
+_default_dirs = ":".join([
+    os.path.expanduser("~/Documents"),
+    os.path.expanduser("~/Downloads"),
+    os.path.expanduser("~/Desktop"),
+])
+if "RAG_DOCS" in os.environ:
+    _dirs_value = os.environ["RAG_DOCS"]
+elif _local is not None and hasattr(_local, "DOCS_DIRS"):
+    _dirs_value = _local.DOCS_DIRS
+else:
+    _dirs_value = _default_dirs
+DOCS_DIRS: list[str] = (
+    _dirs_value if isinstance(_dirs_value, list)
+    else [p.strip() for p in _dirs_value.split(":") if p.strip()]
+)
+DOCS_DIR = DOCS_DIRS[0] if DOCS_DIRS else ""  # kept for backwards-compat; ingest.py uses DOCS_DIRS
+
+CHUNK_SIZE      = int(_get("RAG_CHUNK_SIZE", "512"))
+CHUNK_OVERLAP   = int(_get("RAG_CHUNK_OVERLAP", "50"))
+RETRIEVE_K      = int(_get("RAG_RETRIEVE_K", "25"))  # fetch this many, rerank to TOP_K
+TOP_K           = int(_get("RAG_TOP_K", "8"))        # keep this many after reranking
+RERANK_MODEL    = _get("RAG_RERANK_MODEL", "BAAI/bge-reranker-base")
+
+# Named retrieval scopes shown as toggle buttons in the UI, letting you restrict a query
+# to a subset of your corpus (matched by substring against each source's file path).
+# Empty by default. Set in local_settings.py, e.g.:
+#   SCOPES = [{"key": "recipes", "label": "Recipes Only", "icon": "🍳", "match": "Recipes"}]
+_scopes_value = _get("SCOPES", [])
+SCOPES: list[dict] = _scopes_value if isinstance(_scopes_value, list) else []
+
+# Extra folder names to skip during ingest, beyond the built-in dev-tooling ones
+# (.venv, node_modules, .git, etc). Useful for sibling project dirs you don't want
+# indexed. Set in local_settings.py as a list, e.g. EXTRA_EXCLUDE_DIRS = ["backups"].
+_extra_exclude = _get("EXTRA_EXCLUDE_DIRS", [])
+EXTRA_EXCLUDE_DIRS: list[str] = (
+    _extra_exclude if isinstance(_extra_exclude, list)
+    else [p.strip() for p in _extra_exclude.split(",") if p.strip()]
+)
+
+HOST            = _get("RAG_HOST", "127.0.0.1")
+PORT            = int(_get("RAG_PORT", "8100"))
+
+# Code execution from the chat UI ("Run Code" toggle) — OFF by default. When on, the
+# server runs whatever bash/python the model (or a malicious page open in your browser,
+# since this is an unauthenticated localhost endpoint) sends it. Only turn this on if
+# you understand that risk. Set ENABLE_CODE_EXECUTION = True in local_settings.py.
+_enable_exec = _get("ENABLE_CODE_EXECUTION", False)
+ENABLE_CODE_EXECUTION: bool = (
+    _enable_exec.strip().lower() in ("1", "true", "yes", "on")
+    if isinstance(_enable_exec, str) else bool(_enable_exec)
+)

@@ -1,0 +1,10 @@
+[
+  {"id": "Q01", "question": "Replace this with a question you know your documents can answer well.", "scope": null,
+   "note": "should retrieve strongly — a good baseline for 'is retrieval healthy'"},
+  {"id": "Q02", "question": "Replace this with a rephrasing of Q01.", "scope": null,
+   "note": "phrasing variant — should retrieve mostly the same sources as Q01"},
+  {"id": "Q03", "question": "Replace this with a question your documents can't actually answer.", "scope": null,
+   "note": "deliberately weak match — expected low confidence; a canary for retrieval getting too eager"},
+  {"id": "Q04", "question": "Replace this with a question about a specific name/entity in your documents.", "scope": null,
+   "note": "proper-noun queries are a known weak spot for small embedding models — worth tracking on its own"}
+]

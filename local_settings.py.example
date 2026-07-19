@@ -1,0 +1,31 @@
+# Copy this to local_settings.py and fill in your own values.
+# local_settings.py is gitignored — it's where your personal setup lives,
+# separate from the generic defaults in config.py.
+#
+# You don't need to set everything here — only what you want to override.
+# `python init.py` will create this file for you and set ASSISTANT_NAME;
+# everything else below is optional.
+
+# ASSISTANT_NAME = "Whatever you want to call it"
+
+# Folders to index — replace with your own. Keep it a real Python list.
+# import os
+# DOCS_DIRS = [
+#     os.path.expanduser("~/Documents"),
+#     os.path.expanduser("~/Downloads"),
+# ]
+
+# If Qdrant runs on a different machine than this one:
+# RAG_QDRANT_URL = "http://192.168.1.50:6333"
+
+# If Ollama runs on a different machine than this one:
+# OLLAMA_BASE_URL = "http://192.168.1.50:11434"
+
+# Restrict a query to a subset of your docs via a UI toggle button (matched by
+# substring against each source's file path):
+# SCOPES = [{"key": "recipes", "label": "Recipes Only", "icon": "🍳", "match": "Recipes"}]
+
+# Lets the chat UI's "Run Code" button actually execute code on this machine.
+# Off by default for a real reason — read the README's "Code execution" section
+# before turning this on.
+# ENABLE_CODE_EXECUTION = True

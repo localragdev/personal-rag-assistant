@@ -1,0 +1,13 @@
+llama-index-core
+llama-index-vector-stores-qdrant
+llama-index-embeddings-ollama
+llama-index-postprocessor-flag-embedding-reranker
+qdrant-client
+fastapi
+uvicorn
+pypdf
+docx2txt
+python-pptx
+fpdf2
+python-bidi
+python-multipart

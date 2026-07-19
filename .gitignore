@@ -1,0 +1,20 @@
+# Personal config — never publish your own setup
+local_settings.py
+
+# Personal/generated state — regenerated locally, not meant to be shared
+*.db
+.ingest_manifest.json
+golden_questions.json
+golden_baseline.json
+model_comparison.md
+*.log
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+
+# OS cruft
+.DS_Store
