@@ -1,14 +1,15 @@
 """Verse-aware retrieval: recognizes Bible references in a question (e.g. "Deut 32:8-9")
-and looks up the actual verse text from a local WEB-translation tree, so the LLM sees the
-primary source alongside whatever commentary RAG retrieved — instead of only ever seeing
-secondary sources talk *about* a passage it never actually reads.
+and looks up the actual verse text from a local translation, so the LLM sees the primary
+source alongside whatever commentary RAG retrieved — instead of only ever seeing secondary
+sources talk *about* a passage it never actually reads.
 
-Expects BIBLE_PATH (config.BIBLE_PATH) to point at a directory shaped like the WEB Bible
-GitHub mirror: one folder per book (e.g. "deuteronomy", "1-corinthians"), each containing
-"chapter-N.md" files with verses marked as "**<superscript-digits>** verse text.".
+Expects BIBLE_PATH (config.BIBLE_PATH) to point at a directory of standard USFM files, one
+per book, named with the usual 3-letter USFM book ID (GEN.usfm, 1CO.usfm, PSA.usfm, ...) —
+the format most Bible translations are distributed in (see the Berean Standard Bible's own
+GitHub release, github.com/BSB-publishing/bsb2usfm, for an example).
 
 Silently disabled (find_refs/lookup return nothing useful) when BIBLE_PATH isn't configured
-or a chapter file can't be read — this is a bonus on top of normal RAG retrieval, not a
+or a book file can't be read — this is a bonus on top of normal RAG retrieval, not a
 dependency of it, so it must never be the reason a question fails to get an answer.
 """
 import re
@@ -16,10 +17,11 @@ from pathlib import Path
 
 import config
 
-# folder name -> every alias someone might type, casual abbreviations included.
-# Numbered books (1-3 John, 1-2 Corinthians, etc.) are matched by an optional leading
-# digit captured separately in the reference regex, so aliases here are given WITHOUT
-# the number (e.g. "corinthians" not "1-corinthians") except for the folder name itself.
+# folder-style key (kept from the pre-USFM version so aliases/display names read naturally)
+# -> every alias someone might type, casual abbreviations included. Numbered books (1-3
+# John, 1-2 Corinthians, etc.) are matched by an optional leading digit captured separately
+# in the reference regex, so aliases here are given WITHOUT the number (e.g. "corinthians"
+# not "1-corinthians") except for the key itself.
 _BOOK_ALIASES: dict[str, list[str]] = {
     "genesis": ["genesis", "gen", "ge", "gn"],
     "exodus": ["exodus", "exod", "exo", "ex"],
@@ -89,6 +91,28 @@ _BOOK_ALIASES: dict[str, list[str]] = {
     "revelation": ["revelation", "rev", "re"],
 }
 
+# key -> standard 3-letter USFM book ID (the filename each book is distributed under —
+# e.g. github.com/BSB-publishing/bsb2usfm, and most other USFM Bible sources).
+_USFM_ID: dict[str, str] = {
+    "genesis": "GEN", "exodus": "EXO", "leviticus": "LEV", "numbers": "NUM",
+    "deuteronomy": "DEU", "joshua": "JOS", "judges": "JDG", "ruth": "RUT",
+    "1-samuel": "1SA", "2-samuel": "2SA", "1-kings": "1KI", "2-kings": "2KI",
+    "1-chronicles": "1CH", "2-chronicles": "2CH", "ezra": "EZR", "nehemiah": "NEH",
+    "esther": "EST", "job": "JOB", "psalms": "PSA", "proverbs": "PRO",
+    "ecclesiastes": "ECC", "song-of-solomon": "SNG", "isaiah": "ISA", "jeremiah": "JER",
+    "lamentations": "LAM", "ezekiel": "EZK", "daniel": "DAN", "hosea": "HOS",
+    "joel": "JOL", "amos": "AMO", "obadiah": "OBA", "jonah": "JON", "micah": "MIC",
+    "nahum": "NAM", "habakkuk": "HAB", "zephaniah": "ZEP", "haggai": "HAG",
+    "zechariah": "ZEC", "malachi": "MAL", "matthew": "MAT", "mark": "MRK",
+    "luke": "LUK", "john": "JHN", "acts": "ACT", "romans": "ROM",
+    "1-corinthians": "1CO", "2-corinthians": "2CO", "galatians": "GAL",
+    "ephesians": "EPH", "philippians": "PHP", "colossians": "COL",
+    "1-thessalonians": "1TH", "2-thessalonians": "2TH", "1-timothy": "1TI",
+    "2-timothy": "2TI", "titus": "TIT", "philemon": "PHM", "hebrews": "HEB",
+    "james": "JAS", "1-peter": "1PE", "2-peter": "2PE", "1-john": "1JN",
+    "2-john": "2JN", "3-john": "3JN", "jude": "JUD", "revelation": "REV",
+}
+
 _DISPLAY_OVERRIDES = {"song-of-solomon": "Song of Solomon", "psalms": "Psalm"}
 
 # unnumbered alias -> {folder without number: alias set} used to disambiguate "1 john" from "john"
@@ -99,13 +123,19 @@ for _folder, _aliases in _BOOK_ALIASES.items():
         if _folder not in _UNNUMBERED_ALIAS_TO_FOLDERS[_alias]:
             _UNNUMBERED_ALIAS_TO_FOLDERS[_alias].append(_folder)
 
-_SUPERSCRIPT = str.maketrans("⁰¹²³⁴⁵⁶⁷⁸⁹", "0123456789")
-
 # e.g. "Deut 32:8-9", "1 Cor 15:3", "Song of Solomon 2:1", "Ps 82"
 _REF_RE = re.compile(
     r"\b(?:(?P<num>[123])\s*)?(?P<book>[A-Za-z]+)\.?\s+(?P<chapter>\d{1,3})"
     r"(?::(?P<vstart>\d{1,3})(?:[-–](?P<vend>\d{1,3}))?)?\b"
 )
+
+# USFM markup stripped from verse text after extraction: footnotes (\f + ...\f*), cross
+# references (\x + ...\x*), and any remaining bare \tag markers (\q1, \p, \s1, etc.) —
+# in that order, since footnote/xref bodies can themselves contain bare markers that would
+# otherwise leak through as literal backslash-tag text if stripped in the wrong order.
+_STRIP_FOOTNOTES = re.compile(r"\\f\s.*?\\f\*", re.DOTALL)
+_STRIP_XREFS = re.compile(r"\\x\s.*?\\x\*", re.DOTALL)
+_STRIP_MARKERS = re.compile(r"\\[a-zA-Z0-9]+\*?\s?")
 
 
 def _resolve_book(num: str | None, word: str) -> str | None:
@@ -114,7 +144,6 @@ def _resolve_book(num: str | None, word: str) -> str | None:
         folder = f"{num}-{word}" if not word.startswith(num) else word
         if folder in _BOOK_ALIASES:
             return folder
-        # e.g. num="1", word="corinthians" -> alias lookup then prefix with num
         for folder, aliases in _BOOK_ALIASES.items():
             if folder.startswith(f"{num}-") and word in aliases:
                 return folder
@@ -130,7 +159,7 @@ def _resolve_book(num: str | None, word: str) -> str | None:
 
 
 def find_refs(text: str) -> list[tuple[str, int, int | None, int | None]]:
-    """Returns [(book_folder, chapter, verse_start_or_None, verse_end_or_None), ...]."""
+    """Returns [(book_key, chapter, verse_start_or_None, verse_end_or_None), ...]."""
     refs = []
     for m in _REF_RE.finditer(text):
         folder = _resolve_book(m.group("num"), m.group("book"))
@@ -143,55 +172,77 @@ def find_refs(text: str) -> list[tuple[str, int, int | None, int | None]]:
     return refs
 
 
-def _display_name(folder: str) -> str:
-    if folder in _DISPLAY_OVERRIDES:
-        return _DISPLAY_OVERRIDES[folder]
-    if "-" in folder and folder[0].isdigit():
-        num, rest = folder.split("-", 1)
+def _display_name(book_key: str) -> str:
+    if book_key in _DISPLAY_OVERRIDES:
+        return _DISPLAY_OVERRIDES[book_key]
+    if "-" in book_key and book_key[0].isdigit():
+        num, rest = book_key.split("-", 1)
         return f"{num} {rest.title()}"
-    return folder.title()
+    return book_key.title()
 
 
-def lookup(book_folder: str, chapter: int, verse_start: int | None, verse_end: int | None) -> dict | None:
+def _clean_verse_text(raw: str) -> str:
+    raw = _STRIP_FOOTNOTES.sub("", raw)
+    raw = _STRIP_XREFS.sub("", raw)
+    raw = _STRIP_MARKERS.sub("", raw)
+    return " ".join(raw.split())
+
+
+def _parse_usfm_chapter(book_path: Path, chapter: int) -> dict[int, str] | None:
+    """Returns {verse_num: clean_text} for one chapter of a USFM book file, or None if
+    the file/chapter can't be read or found."""
+    try:
+        raw = book_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+    chapters = list(re.finditer(r"\\c\s+(\d+)\b", raw))
+    if not chapters:
+        return None
+    start = end = None
+    for i, cm in enumerate(chapters):
+        if int(cm.group(1)) == chapter:
+            start = cm.end()
+            end = chapters[i + 1].start() if i + 1 < len(chapters) else len(raw)
+            break
+    if start is None:
+        return None
+    chapter_text = raw[start:end]
+
+    verses: dict[int, str] = {}
+    vmarks = list(re.finditer(r"\\v\s+(\d+)\b", chapter_text))
+    for i, vm in enumerate(vmarks):
+        vnum = int(vm.group(1))
+        vstart = vm.end()
+        vend = vmarks[i + 1].start() if i + 1 < len(vmarks) else len(chapter_text)
+        verses[vnum] = _clean_verse_text(chapter_text[vstart:vend])
+    return verses or None
+
+
+def lookup(book_key: str, chapter: int, verse_start: int | None, verse_end: int | None) -> dict | None:
     """Returns {"ref": "Deuteronomy 32:8-9", "text": "8 ...\\n9 ..."}, or None if
     unavailable (missing config, missing file, out-of-range chapter/verse — all
     treated the same: just skip the bonus)."""
     if not config.BIBLE_PATH:
         return None
-    book_dir = Path(config.BIBLE_PATH) / book_folder
-    # Psalms names its files "psalm-N.md" instead of the "chapter-N.md" every other
-    # book uses (individual psalms are traditionally cited as their own unit) — try
-    # both rather than special-casing the book_folder name itself.
-    chapter_file = next(
-        (f for f in (book_dir / f"chapter-{chapter}.md", book_dir / f"psalm-{chapter}.md")
-         if f.is_file()),
-        None,
-    )
-    if chapter_file is None:
+    usfm_id = _USFM_ID.get(book_key)
+    if not usfm_id:
         return None
-    try:
-        raw = chapter_file.read_text(encoding="utf-8")
-    except OSError:
+    book_path = Path(config.BIBLE_PATH) / f"{usfm_id}.usfm"
+    if not book_path.is_file():
         return None
 
-    verses: dict[int, str] = {}
-    for vm in re.finditer(r"\*\*([⁰¹²³⁴⁵⁶⁷⁸⁹]+)\*\*\s*(.+?)(?=\n\n\*\*[⁰¹²³⁴⁵⁶⁷⁸⁹]+\*\*|\Z)", raw, re.DOTALL):
-        try:
-            vnum = int(vm.group(1).translate(_SUPERSCRIPT))
-        except ValueError:
-            continue
-        verses[vnum] = " ".join(vm.group(2).split())
-
+    verses = _parse_usfm_chapter(book_path, chapter)
     if not verses:
         return None
 
     if verse_start is None:
         selected = sorted(verses.items())
-        label = f"{_display_name(book_folder)} {chapter}"
+        label = f"{_display_name(book_key)} {chapter}"
     else:
         lo, hi = verse_start, (verse_end or verse_start)
         selected = [(n, t) for n, t in sorted(verses.items()) if lo <= n <= hi]
-        label = f"{_display_name(book_folder)} {chapter}:{lo}" + (f"-{hi}" if hi != lo else "")
+        label = f"{_display_name(book_key)} {chapter}:{lo}" + (f"-{hi}" if hi != lo else "")
         if not selected:
             return None
 
@@ -201,7 +252,7 @@ def lookup(book_folder: str, chapter: int, verse_start: int | None, verse_end: i
 
 def format_for_context(hit: dict) -> str:
     """Render a lookup() hit for inclusion in the LLM's context window."""
-    return f"[{hit['ref']} (WEB)]\n{hit['text']}"
+    return f"[{hit['ref']} ({config.BIBLE_TRANSLATION})]\n{hit['text']}"
 
 
 def lookup_all(text: str, max_refs: int = 3) -> list[dict]:

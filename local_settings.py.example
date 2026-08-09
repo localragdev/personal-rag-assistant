@@ -26,11 +26,19 @@
 # SCOPES = [{"key": "recipes", "label": "Recipes Only", "icon": "🍳", "match": "Recipes"}]
 
 # Verse-aware retrieval (optional, useful for a biblical-studies corpus): point this
-# at a local Bible translation shaped like the WEB GitHub mirror (one folder per book,
-# "chapter-N.md" files inside). When set, a question naming a reference like "Deut
+# at a directory of standard USFM files, one per book, named with the usual 3-letter
+# USFM book ID (GEN.usfm, 1CO.usfm, PSA.usfm, ...) — most Bible translations are
+# distributed in this format. When set, a question naming a reference like "Deut
 # 32:8-9" gets the actual verse text looked up and shown as its own citation card,
 # alongside whatever your indexed commentary/notes say about it. See bible.py.
-# RAG_BIBLE_PATH = "/path/to/your/bible-translation/WEB"
+#
+# The Berean Standard Bible (BSB) is a solid free/public-domain default — modern,
+# literal, and unlike most public-domain options it follows the Dead Sea Scrolls /
+# Septuagint reading at disputed passages (e.g. Deut 32:8's "sons of God" instead of
+# the Masoretic "sons of Israel") rather than only ever the traditional Masoretic
+# text. Download it from github.com/BSB-publishing/bsb2usfm (Releases -> BSB_usfm.zip).
+# RAG_BIBLE_PATH = "/path/to/your/bible-translation/BSB"
+# RAG_BIBLE_TRANSLATION = "BSB"  # short label shown in citations — defaults to "Bible"
 
 # Lets the chat UI's "Run Code" button actually execute code on this machine.
 # Off by default for a real reason — read the README's "Code execution" section

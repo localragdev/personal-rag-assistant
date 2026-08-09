@@ -96,6 +96,7 @@ EXTRA_EXCLUDE_DIRS: list[str] = (
 # alongside whatever RAG retrieved — see bible.py. None disables this entirely; it's a
 # bonus on top of normal retrieval, never a dependency of it.
 BIBLE_PATH      = _get("RAG_BIBLE_PATH", None)
+BIBLE_TRANSLATION = _get("RAG_BIBLE_TRANSLATION", "Bible")  # short label shown in citations, e.g. "BSB"
 
 HOST            = _get("RAG_HOST", "127.0.0.1")
 PORT            = int(_get("RAG_PORT", "8100"))
