@@ -424,4 +424,14 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    # Lowest scheduling priority — this is a long-running batch job with no one waiting
+    # on it turn-by-turn. Left at normal priority it competes for every CPU core with
+    # app.py's interactive query-time reranking (see RERANK_THREADS in config.py),
+    # which is a real, measured problem: a large catch-up run made retrieve() several
+    # times slower for anyone asking a question while it was running.
+    if hasattr(os, "nice"):
+        try:
+            os.nice(19)
+        except OSError:
+            pass
     sys.exit(main())

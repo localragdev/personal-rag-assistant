@@ -70,9 +70,24 @@ DOCS_DIR = DOCS_DIRS[0] if DOCS_DIRS else ""  # kept for backwards-compat; inges
 
 CHUNK_SIZE      = int(_get("RAG_CHUNK_SIZE", "512"))
 CHUNK_OVERLAP   = int(_get("RAG_CHUNK_OVERLAP", "50"))
-RETRIEVE_K      = int(_get("RAG_RETRIEVE_K", "25"))  # fetch this many, rerank to TOP_K
+# Reranking cost is ~linear in RETRIEVE_K — 15 is plenty of headroom over TOP_K=8 for a
+# CPU cross-encoder to have a real shortlist to work with, without scoring candidates
+# that were never going to make the cut. (Was 25; measured ~13.75s retrieve() with the
+# old value+model, see RERANK_MODEL below.)
+RETRIEVE_K      = int(_get("RAG_RETRIEVE_K", "15"))  # fetch this many, rerank to TOP_K
 TOP_K           = int(_get("RAG_TOP_K", "8"))        # keep this many after reranking
-RERANK_MODEL    = _get("RAG_RERANK_MODEL", "BAAI/bge-reranker-base")
+# ms-marco-MiniLM-L-6-v2 (~22M params) instead of bge-reranker-base (~278M) — roughly an
+# order of magnitude faster on CPU with comparable ranking quality on retrieval
+# benchmarks. Verify with golden_eval.py after changing this; don't just trust the specs.
+RERANK_MODEL    = _get("RAG_RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2")
+# Cross-encoder input is truncated to this many tokens per (query, chunk) pair — cost is
+# roughly linear in length, and a chunk's relevance signal is almost always front-loaded,
+# so truncating well below CHUNK_SIZE trades a little signal for real speed.
+RERANK_MAX_LENGTH = int(_get("RAG_RERANK_MAX_LENGTH", "256"))
+# CPU threads the reranker's model may use — left unbounded it grabs every core by
+# default and fights other CPU-heavy work (e.g. a running ingest.py) for all of them.
+import multiprocessing as _mp
+RERANK_THREADS  = int(_get("RAG_RERANK_THREADS", str(max(1, _mp.cpu_count() // 2))))
 
 # Named retrieval scopes shown as toggle buttons in the UI, letting you restrict a query
 # to a subset of your corpus (matched by substring against each source's file path).

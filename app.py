@@ -9,25 +9,28 @@ the answer token-by-token from config.ANSWER_MODEL, then sends sources as a fina
 """
 import html
 import json
+import logging
 import os
 import re
 import subprocess
 import tempfile
+import time
 import urllib.request
 from datetime import datetime
 
 import qdrant_client
+import torch
 import uvicorn
 from bidi.algorithm import get_display
 from fastapi import FastAPI, File, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from fpdf import FPDF
+from sentence_transformers import CrossEncoder
 
 from llama_index.core import SimpleDirectoryReader, VectorStoreIndex, Settings
 from llama_index.core.schema import TextNode, NodeWithScore
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 from llama_index.embeddings.ollama import OllamaEmbedding
-from llama_index.postprocessor.flag_embedding_reranker import FlagEmbeddingReranker
 from qdrant_client.models import Filter, FieldCondition, MatchText
 import bible
 import config
@@ -35,6 +38,14 @@ import db
 from prompts import SYSTEM, SYSTEM_FREE  # noqa: F401 — SYSTEM_FREE used by test_models.py
 
 db.init_db()
+logger = logging.getLogger("spock.retrieve")
+logging.basicConfig(level=logging.INFO, format="%(message)s")
+
+# Cap CPU threads the reranker's model uses — left unbounded, PyTorch grabs every core
+# by default, which means it fights ingest.py (or anything else CPU-heavy) for all 12
+# threads on this box instead of leaving headroom. Half is a reasonable default; override
+# via RAG_RERANK_THREADS if you tune it.
+torch.set_num_threads(max(1, int(config.RERANK_THREADS)))
 
 Settings.embed_model = OllamaEmbedding(model_name=config.EMBED_MODEL,
                                        base_url=config.OLLAMA_BASE_URL)
@@ -43,7 +54,21 @@ _client    = qdrant_client.QdrantClient(url=config.QDRANT_URL)
 _vstore    = QdrantVectorStore(client=_client, collection_name=config.COLLECTION)
 _retriever = VectorStoreIndex.from_vector_store(_vstore).as_retriever(
     similarity_top_k=config.RETRIEVE_K)
-_reranker  = FlagEmbeddingReranker(model=config.RERANK_MODEL, top_n=config.TOP_K)
+# Plain sentence-transformers CrossEncoder instead of LlamaIndex's SentenceTransformerRerank
+# wrapper — the wrapper hardcodes max_length=512 with no way to override it, and truncating
+# input is one of the two cheap wins here (see config.RERANK_MAX_LENGTH). Small enough to
+# just own directly rather than fight the wrapper's defaults.
+_reranker_model = CrossEncoder(config.RERANK_MODEL, max_length=config.RERANK_MAX_LENGTH, device="cpu")
+
+
+def _rerank(question: str, nodes: list, top_n: int) -> list:
+    if not nodes:
+        return nodes
+    pairs = [(question, n.get_content()) for n in nodes]
+    scores = _reranker_model.predict(pairs)
+    for n, s in zip(nodes, scores):
+        n.score = float(s)
+    return sorted(nodes, key=lambda n: -(n.score or 0))[:top_n]
 
 
 def _parse_source(node) -> dict:
@@ -95,11 +120,20 @@ def retrieve_scoped(question: str, text_match: str):
 
 def retrieve(question: str, scope: str | None = None):
     scope_def = next((s for s in config.SCOPES if s["key"] == scope), None) if scope else None
+    t0 = time.perf_counter()
     if scope_def:
         nodes = retrieve_scoped(question, scope_def["match"])
     else:
+        # Embedding + Qdrant search happen inside as_retriever()'s retrieve() as one
+        # call — not separately timeable without reaching into llama-index internals,
+        # so this covers both stages together (retrieve_scoped's manual path above
+        # does split them, since it calls each explicitly).
         nodes = _retriever.retrieve(question)
-    nodes = _reranker.postprocess_nodes(nodes, query_str=question)
+    t1 = time.perf_counter()
+    nodes = _rerank(question, nodes, config.TOP_K)
+    t2 = time.perf_counter()
+    logger.info(f"retrieve(): search={t1-t0:.2f}s rerank={t2-t1:.2f}s total={t2-t0:.2f}s "
+                f"({len(nodes)} nodes, scoped={bool(scope_def)})")
     context = "\n\n---\n\n".join(
         f"[Source: {n.metadata.get('file_name', 'document')}]\n{n.get_content()}"
         for n in nodes)
