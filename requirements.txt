@@ -2,7 +2,7 @@ llama-index-core
 llama-index-vector-stores-qdrant
 llama-index-embeddings-ollama
 llama-index-postprocessor-flag-embedding-reranker
-qdrant-client
+qdrant-client<1.19  # 1.19.0 dropped IDF_EMBEDDING_MODELS, breaking llama-index-vector-stores-qdrant 0.10.2's import
 fastapi
 uvicorn
 pypdf
