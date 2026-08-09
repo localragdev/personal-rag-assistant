@@ -33,6 +33,7 @@ from llama_index.vector_stores.qdrant import QdrantVectorStore
 from llama_index.embeddings.ollama import OllamaEmbedding
 from qdrant_client.models import Filter, FieldCondition, MatchText
 import bible
+import voice
 import config
 import db
 from prompts import SYSTEM, SYSTEM_FREE  # noqa: F401 — SYSTEM_FREE used by test_models.py
@@ -59,6 +60,16 @@ _retriever = VectorStoreIndex.from_vector_store(_vstore).as_retriever(
 # input is one of the two cheap wins here (see config.RERANK_MAX_LENGTH). Small enough to
 # just own directly rather than fight the wrapper's defaults.
 _reranker_model = CrossEncoder(config.RERANK_MODEL, max_length=config.RERANK_MAX_LENGTH, device="cpu")
+
+# Voice I/O is only surfaced in the UI if it's actually usable — dependencies importable
+# and the TTS voice model file present. Doesn't load either model yet (voice.py does
+# that lazily on first real use); this is just an availability check.
+try:
+    import faster_whisper  # noqa: F401
+    import piper  # noqa: F401
+    VOICE_ENABLED = os.path.isfile(config.TTS_VOICE_PATH)
+except ImportError:
+    VOICE_ENABLED = False
 
 
 def _rerank(question: str, nodes: list, top_n: int) -> list:
@@ -376,6 +387,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>__ASSISTANT_NA
  </span>
  <span class="mode-toggle" id="scopeToggle" style="display:none"></span>
  <button id="runtoggle" onclick="toggleRun()" title="Allow __ASSISTANT_NAME__ to run code snippets it writes, in a sandbox, and show you the output" style="display:none">▶ Run Code: Off</button>
+ <button id="autoSpeakToggle" class="ghost-btn" onclick="toggleAutoSpeak()" title="Automatically read each answer aloud (using the local Piper voice) as soon as it finishes" style="margin-left:12px;display:none">🔇 Auto-speak: Off</button>
  <input type="file" id="fileInput" style="display:none" accept=".pdf,.docx,.doc,.pptx,.txt,.md" onchange="onFileSelected()">
  <button id="attachBtn" class="ghost-btn" onclick="document.getElementById('fileInput').click()" title="Attach a file for this conversation only — read once and used as context, never added to your permanent document library" style="margin-left:12px">📎 Attach</button>
  <button id="newConvBtn" class="ghost-btn" onclick="newConversation()" title="Start a fresh conversation on screen — your saved history is not deleted" style="margin-left:12px">🗑 New Conversation</button>
@@ -389,6 +401,7 @@ PAGE = """<!doctype html><html><head><meta charset="utf-8"><title>__ASSISTANT_NA
  <div id="attachmentChip"></div>
  <textarea id="q" placeholder="Ask about your documents..." title="Ctrl+Enter to send"></textarea><br>
  <button id="btn" onclick="handleAskClick()" title="Send your question (or press Ctrl+Enter)">Ask</button>
+ <button id="micBtn" class="ghost-btn" onclick="toggleRecording()" title="Speak your question instead of typing it — click to start recording, click again to stop and transcribe" style="margin-left:8px;display:none">🎤 Speak</button>
  <div id="conversation"></div>
  <div class="muted" id="stats" style="margin-top:24px"></div>
 <script>
@@ -402,6 +415,7 @@ const SCOPES = __SCOPES_JSON__;
 const ASSISTANT_NAME = __ASSISTANT_NAME_JSON__;
 const BIBLE_TRANSLATION = __BIBLE_TRANSLATION_JSON__;
 const CODE_EXEC_ENABLED = __CODE_EXEC_ENABLED_JSON__;
+const VOICE_ENABLED = __VOICE_ENABLED_JSON__;
 
 function escHtml(s) {
   return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
@@ -462,6 +476,90 @@ function toggleRun() {
   });
 }
 
+// --- Voice I/O ---------------------------------------------------------------
+let autoSpeak = false;
+let mediaRecorder = null;
+let recordedChunks = [];
+let isRecording = false;
+
+function updateAutoSpeakLabel() {
+  const btn = document.getElementById('autoSpeakToggle');
+  btn.textContent = (autoSpeak ? '\\uD83D\\uDD0A' : '\\uD83D\\uDD07') + ' Auto-speak: ' + (autoSpeak ? 'On' : 'Off');
+  autoSpeak ? btn.classList.add('on') : btn.classList.remove('on');
+}
+
+function toggleAutoSpeak() {
+  autoSpeak = !autoSpeak;
+  localStorage.setItem('autoSpeak', autoSpeak);
+  updateAutoSpeakLabel();
+}
+
+async function speakText(text, btn) {
+  if (!text) return;
+  const original = btn ? btn.textContent : null;
+  if (btn) { btn.textContent = '\\u23F3 Speaking...'; btn.disabled = true; }
+  try {
+    const resp = await fetch('/api/speak', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({text})
+    });
+    if (!resp.ok) throw new Error('TTS request failed');
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    audio.onended = () => URL.revokeObjectURL(url);
+    await audio.play();
+  } catch (e) {
+    console.error('speakText failed:', e);
+  } finally {
+    if (btn) { btn.textContent = original; btn.disabled = false; }
+  }
+}
+
+async function toggleRecording() {
+  const micBtn = document.getElementById('micBtn');
+  if (isRecording) {
+    mediaRecorder.stop();
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({audio: true});
+  } catch (e) {
+    alert('Microphone access denied or unavailable: ' + e.message);
+    return;
+  }
+  recordedChunks = [];
+  mediaRecorder = new MediaRecorder(stream);
+  mediaRecorder.ondataavailable = (e) => { if (e.data.size > 0) recordedChunks.push(e.data); };
+  mediaRecorder.onstop = async () => {
+    stream.getTracks().forEach(t => t.stop());
+    isRecording = false;
+    micBtn.textContent = '\\u23F3 Transcribing...';
+    micBtn.disabled = true;
+    try {
+      const blob = new Blob(recordedChunks, {type: 'audio/webm'});
+      const form = new FormData();
+      form.append('file', blob, 'recording.webm');
+      const resp = await fetch('/api/transcribe', {method: 'POST', body: form});
+      const data = await resp.json();
+      if (data.error) throw new Error(data.error);
+      const qEl = document.getElementById('q');
+      qEl.value = (qEl.value ? qEl.value + ' ' : '') + data.text;
+      qEl.focus();
+    } catch (e) {
+      alert('Transcription failed: ' + e.message);
+    } finally {
+      micBtn.textContent = '\\uD83C\\uDFA4 Speak';
+      micBtn.disabled = false;
+    }
+  };
+  mediaRecorder.start();
+  isRecording = true;
+  micBtn.textContent = '\\u23F9 Stop Recording';
+}
+
 function copyForReview(btn) {
   const block = btn.closest('.codeblock');
   const lang = block.querySelector('.codelang').textContent;
@@ -502,6 +600,7 @@ function appendTurnSkeleton(displayQ, rawQ) {
     '<button class="cbtn reviewbtn copy-turn-btn" title="Copy this answer\\u2019s text to your clipboard" style="display:none">\\uD83D\\uDCCB Copy</button>' +
     '<button class="cbtn reviewbtn copy-sources-btn" title="Copy the list of cited sources to your clipboard" style="display:none">\\uD83D\\uDCC4 Copy Sources</button>' +
     '<button class="cbtn reviewbtn regen-btn" title="Ask this same question again as a new answer below (does not replace this one)" style="display:none">\\uD83D\\uDD01 Regenerate</button>' +
+    '<button class="cbtn reviewbtn speak-btn" title="Read this answer aloud" style="display:none">\\uD83D\\uDD0A Speak</button>' +
     '<div class="turn-confidence"></div>' +
     '<div class="citations turn-verses"></div>' +
     '<div class="citations turn-citations"></div>';
@@ -517,6 +616,7 @@ function appendTurnSkeleton(displayQ, rawQ) {
     copyBtn: turn.querySelector('.copy-turn-btn'),
     copySourcesBtn: turn.querySelector('.copy-sources-btn'),
     regenBtn: turn.querySelector('.regen-btn'),
+    speakBtn: turn.querySelector('.speak-btn'),
   };
 }
 
@@ -553,6 +653,11 @@ function finalizeTurn(refs, text, sources, top, free, verses, perf) {
   }
   refs.regenBtn.style.display = 'inline-block';
   refs.regenBtn.onclick = () => sendQuestion(refs.turn.dataset.question);
+  if (VOICE_ENABLED) {
+    refs.speakBtn.style.display = 'inline-block';
+    refs.speakBtn.onclick = () => speakText(text, refs.speakBtn);
+    if (autoSpeak) speakText(text, refs.speakBtn);
+  }
 }
 
 async function refreshHistoryList() {
@@ -969,6 +1074,12 @@ async function loadStats() {
 loadStats();
 initScopeToggle();
 if (CODE_EXEC_ENABLED) document.getElementById('runtoggle').style.display = 'inline-block';
+if (VOICE_ENABLED) {
+  document.getElementById('micBtn').style.display = 'inline-block';
+  document.getElementById('autoSpeakToggle').style.display = 'inline-block';
+  autoSpeak = localStorage.getItem('autoSpeak') === 'true';
+  updateAutoSpeakLabel();
+}
 </script></body></html>"""
 
 def _js_str(value) -> str:
@@ -981,6 +1092,7 @@ PAGE = PAGE.replace("__ASSISTANT_NAME_JSON__", _js_str(config.ASSISTANT_NAME))
 PAGE = PAGE.replace("__SCOPES_JSON__", _js_str(config.SCOPES))
 PAGE = PAGE.replace("__BIBLE_TRANSLATION_JSON__", _js_str(config.BIBLE_TRANSLATION))
 PAGE = PAGE.replace("__CODE_EXEC_ENABLED_JSON__", _js_str(config.ENABLE_CODE_EXECUTION))
+PAGE = PAGE.replace("__VOICE_ENABLED_JSON__", _js_str(VOICE_ENABLED))
 
 
 @app.get("/")
@@ -1198,6 +1310,7 @@ async def ask(request: Request):
 ATTACHMENT_EXTENSIONS = {".pdf", ".docx", ".doc", ".pptx", ".txt", ".md"}
 MAX_ATTACHMENT_BYTES = 15 * 1024 * 1024
 MAX_ATTACHMENT_CHARS = 40_000  # keeps one attachment from crowding out the answer-model's context
+MAX_TTS_CHARS = 2_000  # a very long answer read aloud in full gets impractical; trims rather than refuses
 
 
 @app.post("/api/attach")
@@ -1232,6 +1345,45 @@ async def attach_file(file: UploadFile = File(...)):
     if truncated:
         text = text[:MAX_ATTACHMENT_CHARS]
     return JSONResponse({"filename": file.filename, "text": text, "truncated": truncated})
+
+
+@app.post("/api/transcribe")
+async def transcribe_audio(file: UploadFile = File(...)):
+    """Speech-to-text for the mic button. Accepts whatever container the browser's
+    MediaRecorder produces (webm/opus in Chrome/Firefox) — faster-whisper decodes via
+    PyAV/ffmpeg, no client-side format wrangling needed. Fully local; nothing sent
+    anywhere else."""
+    data = await file.read()
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+        text = voice.transcribe(tmp_path)
+    except Exception as e:
+        return JSONResponse({"error": f"Transcription failed: {e}"}, status_code=500)
+    finally:
+        if tmp_path:
+            os.remove(tmp_path)
+    return JSONResponse({"text": text})
+
+
+@app.post("/api/speak")
+async def speak_text(request: Request):
+    """Text-to-speech for the speaker button. Synthesizes the complete answer at once
+    (not streamed per-token) — chunk-by-chunk TTS as tokens arrive is a real feature but
+    a much harder synchronization problem; this is the straightforward version."""
+    body = await request.json()
+    text = (body.get("text") or "").strip()
+    if not text:
+        return JSONResponse({"error": "No text provided."}, status_code=400)
+    if len(text) > MAX_TTS_CHARS:
+        text = text[:MAX_TTS_CHARS]
+    try:
+        wav_bytes = voice.synthesize(text)
+    except Exception as e:
+        return JSONResponse({"error": f"Speech synthesis failed: {e}"}, status_code=500)
+    return Response(content=wav_bytes, media_type="audio/wav")
 
 
 @app.get("/api/conversations")

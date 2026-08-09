@@ -12,3 +12,5 @@ python-pptx
 fpdf2
 python-bidi
 python-multipart
+faster-whisper  # speech-to-text — see voice.py
+piper-tts  # text-to-speech — see voice.py

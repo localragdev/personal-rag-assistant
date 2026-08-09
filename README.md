@@ -43,6 +43,8 @@ commentary discussing it. See [Verse-aware retrieval](#verse-aware-retrieval-opt
   indicator the moment you ask — retrieval and reranking happen before the model can produce
   a single token, which can take several seconds; better to show that it's working than a
   silent blank cursor
+- Optional voice I/O — speak your question instead of typing (local Whisper), have answers
+  read aloud (local Piper TTS). See [below](#voice-io-optional)
 
 ## Hardware
 
@@ -177,6 +179,7 @@ is guaranteed correct regardless of what the model's prose says.
 | `ingest.py` | Reads your folders → chunks → embeds → Qdrant. Incremental, crash-resilient, retries transient network errors. |
 | `app.py` | The web chat: FastAPI + SSE streaming, citations, history, confidence warnings. |
 | `bible.py` | Optional verse-aware retrieval — see [Verse-aware retrieval](#verse-aware-retrieval-optional). No-ops entirely if `RAG_BIBLE_PATH` isn't set. |
+| `voice.py` | Optional voice I/O (speech-to-text + text-to-speech) — see [Voice I/O](#voice-io-optional). UI controls only appear if it loads successfully. |
 | `db.py` | SQLite: conversation history + a log of any files that failed to index. |
 | `golden_eval.py` | Regression testing — snapshot retrieval quality, diff after a pipeline change. See `golden_questions.json.example`. |
 | `test_models.py` | Side-by-side comparison of two Ollama models. |
@@ -191,6 +194,31 @@ laptop) holding the Qdrant data — just point `RAG_QDRANT_URL` in `local_settin
 second machine's address instead of `localhost`. Nothing else changes. If you go this route,
 make sure that second machine doesn't sleep mid-index (a multi-hour ingest run dying because
 the machine holding the data went to sleep is a real, previously-hit failure mode).
+
+## Voice I/O (optional)
+
+Talk to it instead of typing, and have it talk back — both fully local (no cloud
+speech API involved, consistent with everything else here).
+
+- **Speech-to-text**: [faster-whisper](https://github.com/SYSTRAN/faster-whisper), CPU by
+  default. Click 🎤 Speak, talk, click again to stop — the transcription is inserted into
+  the question box for you to review (and edit, if it mis-heard something) before sending.
+- **Text-to-speech**: [Piper](https://github.com/OHF-Voice/piper1-gpl), a fast neural TTS
+  engine. Click 🔊 Speak on any answer to hear it, or turn on "Auto-speak" to have every
+  answer read aloud automatically.
+
+Both controls only appear in the UI if the dependencies are installed and a voice model is
+present — otherwise they're silently absent, no error. To set up:
+
+```bash
+uv pip install faster-whisper piper-tts
+python -m piper.download_voices --download-dir voices en_US-ryan-medium
+```
+
+`RAG_TTS_VOICE_PATH` in `local_settings.py` points at whichever `.onnx` voice you want —
+swap in any [Piper voice](https://github.com/OHF-Voice/piper1-gpl/blob/main/VOICES.md), or
+your own cloned voice if you've trained one. `RAG_STT_MODEL` picks the faster-whisper model
+size (`small` by default — a good accuracy/speed balance on CPU).
 
 ## Code execution (off by default)
 

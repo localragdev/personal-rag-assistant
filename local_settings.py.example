@@ -40,6 +40,12 @@
 # RAG_BIBLE_PATH = "/path/to/your/bible-translation/BSB"
 # RAG_BIBLE_TRANSLATION = "BSB"  # short label shown in citations — defaults to "Bible"
 
+# Voice I/O (optional): speak your question, have answers read aloud — both fully
+# local. UI controls only appear if faster-whisper/piper-tts are installed and a voice
+# model is present, so these are safe to leave unset. See README's "Voice I/O" section.
+# RAG_STT_MODEL = "small"        # faster-whisper model size
+# RAG_TTS_VOICE_PATH = "/path/to/voices/en_US-ryan-medium.onnx"
+
 # Lets the chat UI's "Run Code" button actually execute code on this machine.
 # Off by default for a real reason — read the README's "Code execution" section
 # before turning this on.

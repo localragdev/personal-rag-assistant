@@ -117,6 +117,13 @@ BIBLE_TRANSLATION = _get("RAG_BIBLE_TRANSLATION", "Bible")  # short label shown 
 # verses/ranges are never capped, only whole-chapter dumps.
 BIBLE_MAX_CHAPTER_VERSES = int(_get("RAG_BIBLE_MAX_CHAPTER_VERSES", "15"))
 
+# Voice I/O — both run fully locally (faster-whisper for speech-to-text, Piper for
+# text-to-speech). Off by default in the sense that the UI only shows mic/speaker
+# controls if these actually load successfully; see voice.py.
+STT_MODEL       = _get("RAG_STT_MODEL", "small")  # faster-whisper model size
+TTS_VOICE_PATH  = _get("RAG_TTS_VOICE_PATH",
+                       os.path.join(os.path.dirname(__file__), "voices", "en_US-ryan-medium.onnx"))
+
 HOST            = _get("RAG_HOST", "127.0.0.1")
 PORT            = int(_get("RAG_PORT", "8100"))
 

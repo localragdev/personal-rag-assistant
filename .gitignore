@@ -16,5 +16,8 @@ __pycache__/
 venv/
 *.egg-info/
 
+# Voice models — large binaries, downloaded not authored; see voice.py/README
+voices/
+
 # OS cruft
 .DS_Store
