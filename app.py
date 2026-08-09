@@ -119,7 +119,8 @@ def retrieve(question: str, scope: str | None = None):
     # the UI block is what guarantees the user sees the real text regardless.
     verses = bible.lookup_all(question)
     if verses:
-        verse_context = "\n\n---\n\n".join(f"[Source: WEB Bible]\n{bible.format_for_context(v)}" for v in verses)
+        verse_context = "\n\n---\n\n".join(
+            f"[Source: {config.BIBLE_TRANSLATION} Bible]\n{bible.format_for_context(v)}" for v in verses)
         context = verse_context + ("\n\n---\n\n" + context if context else "")
 
     seen, sources = set(), []
@@ -177,6 +178,7 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
                          "stream": True, "options": {"temperature": 0.2}}).encode(),
         headers={"Content-Type": "application/json"})
     answer = ""
+    perf = {}
     with urllib.request.urlopen(req, timeout=300) as resp:
         for raw in resp:
             if not raw.strip():
@@ -187,10 +189,21 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
                 answer += token
                 yield f"data: {json.dumps({'t': token})}\n\n"
             if chunk.get("done"):
+                # Ollama reports these on the final chunk of every /api/chat stream —
+                # eval_duration is nanoseconds spent generating eval_count tokens
+                # (excludes prompt processing, which is prompt_eval_count/_duration).
+                eval_count = chunk.get("eval_count")
+                eval_ns = chunk.get("eval_duration")
+                if eval_count and eval_ns:
+                    perf = {
+                        "tokens": eval_count,
+                        "tokens_per_sec": round(eval_count / (eval_ns / 1e9), 1),
+                        "prompt_tokens": chunk.get("prompt_eval_count"),
+                    }
                 break
 
     db.save_message(conversation_id, len(history), question, answer, free, scope, top, sources)
-    yield f"data: {json.dumps({'done': True, 'sources': sources, 'verses': verses, 'top': top, 'conversation_id': conversation_id})}\n\n"
+    yield f"data: {json.dumps({'done': True, 'sources': sources, 'verses': verses, 'top': top, 'perf': perf, 'conversation_id': conversation_id})}\n\n"
 
 
 app = FastAPI(title=config.ASSISTANT_NAME)
@@ -348,6 +361,7 @@ let conversationId = null;
 let attachment = null; // {filename, text} — one-off, this-chat-only; never sent to ingest/Qdrant
 const SCOPES = __SCOPES_JSON__;
 const ASSISTANT_NAME = __ASSISTANT_NAME_JSON__;
+const BIBLE_TRANSLATION = __BIBLE_TRANSLATION_JSON__;
 const CODE_EXEC_ENABLED = __CODE_EXEC_ENABLED_JSON__;
 
 function escHtml(s) {
@@ -445,6 +459,7 @@ function appendTurnSkeleton(displayQ, rawQ) {
   turn.innerHTML =
     '<div class="turn-q"></div>' +
     '<div class="turn-ans"><span class="cursor"></span></div>' +
+    '<div class="muted turn-perf" style="font-size:12px;margin-top:4px"></div>' +
     '<button class="cbtn reviewbtn copy-turn-btn" title="Copy this answer\\u2019s text to your clipboard" style="display:none">\\uD83D\\uDCCB Copy</button>' +
     '<button class="cbtn reviewbtn copy-sources-btn" title="Copy the list of cited sources to your clipboard" style="display:none">\\uD83D\\uDCC4 Copy Sources</button>' +
     '<button class="cbtn reviewbtn regen-btn" title="Ask this same question again as a new answer below (does not replace this one)" style="display:none">\\uD83D\\uDD01 Regenerate</button>' +
@@ -457,6 +472,7 @@ function appendTurnSkeleton(displayQ, rawQ) {
     turn: turn,
     ansEl: turn.querySelector('.turn-ans'),
     confEl: turn.querySelector('.turn-confidence'),
+    perfEl: turn.querySelector('.turn-perf'),
     verseEl: turn.querySelector('.turn-verses'),
     citEl: turn.querySelector('.turn-citations'),
     copyBtn: turn.querySelector('.copy-turn-btn'),
@@ -476,9 +492,17 @@ function sourcesToText(sources) {
   }).join('\\n');
 }
 
-function finalizeTurn(refs, text, sources, top, free, verses) {
+function renderPerf(el, perf) {
+  if (!perf || !perf.tokens_per_sec) { el.textContent = ''; return; }
+  let line = perf.tokens + ' tokens \\u00B7 ' + perf.tokens_per_sec + ' tok/s';
+  if (perf.prompt_tokens) line += ' \\u00B7 ' + perf.prompt_tokens + ' prompt tokens';
+  el.textContent = line;
+}
+
+function finalizeTurn(refs, text, sources, top, free, verses, perf) {
   refs.ansEl.dataset.raw = text;
   refs.ansEl.innerHTML = renderWithCodeBlocks(text);
+  renderPerf(refs.perfEl, perf);
   renderVerses(refs.verseEl, verses);
   renderSources(refs.citEl, sources);
   renderConfidence(refs.confEl, top, free, (sources || []).length > 0);
@@ -612,7 +636,7 @@ function renderVerses(el, verses) {
   if (!verses || !verses.length) { el.innerHTML = ''; return; }
   el.innerHTML = verses.map(v =>
     '<div class="cite-card">' +
-    '<div class="cite-title">\\uD83D\\uDCD6 ' + escHtml(v.ref) + ' <span class="cite-type">WEB</span></div>' +
+    '<div class="cite-title">\\uD83D\\uDCD6 ' + escHtml(v.ref) + ' <span class="cite-type">' + escHtml(BIBLE_TRANSLATION) + '</span></div>' +
     '<div style="margin-top:6px;white-space:pre-line">' + escHtml(v.text) + '</div>' +
     '</div>'
   ).join('');
@@ -819,6 +843,13 @@ async function sendQuestion(q) {
   refs.turn.scrollIntoView({behavior: 'smooth', block: 'end'});
   let text = '';
 
+  // Retrieval (embed the question, search Qdrant, rerank) happens server-side before
+  // the model can produce a single token — that can take several seconds with nothing
+  // visible otherwise. Show it's actually working instead of a silent blank cursor.
+  if (!freeMode) {
+    refs.ansEl.innerHTML = '<span class="muted">\\uD83D\\uDD0D Searching your documents\\u2026</span>';
+  }
+
   try {
     const resp = await fetch('/api/ask', {
       method: 'POST',
@@ -844,7 +875,7 @@ async function sendQuestion(q) {
           text += d.t;
           refs.ansEl.innerHTML = escHtml(text) + '<span class="cursor"></span>';
         } else if (d.done) {
-          finalizeTurn(refs, text, d.sources, d.top, freeMode, d.verses);
+          finalizeTurn(refs, text, d.sources, d.top, freeMode, d.verses, d.perf);
           history.push({q, a: text});
           if (d.conversation_id) conversationId = d.conversation_id;
         }
@@ -909,6 +940,7 @@ def _js_str(value) -> str:
 PAGE = PAGE.replace("__ASSISTANT_NAME__", html.escape(config.ASSISTANT_NAME, quote=True))
 PAGE = PAGE.replace("__ASSISTANT_NAME_JSON__", _js_str(config.ASSISTANT_NAME))
 PAGE = PAGE.replace("__SCOPES_JSON__", _js_str(config.SCOPES))
+PAGE = PAGE.replace("__BIBLE_TRANSLATION_JSON__", _js_str(config.BIBLE_TRANSLATION))
 PAGE = PAGE.replace("__CODE_EXEC_ENABLED_JSON__", _js_str(config.ENABLE_CODE_EXECUTION))
 
 

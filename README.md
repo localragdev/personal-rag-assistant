@@ -39,6 +39,10 @@ commentary discussing it. See [Verse-aware retrieval](#verse-aware-retrieval-opt
   "Deut 32:8-9" in your question and shows the exact translation text as its own citation
   card, deterministically — not left to the model to recite correctly from memory. See
   [below](#verse-aware-retrieval-optional)
+- Shows generation speed (tokens/sec) under each answer, and a "Searching your documents..."
+  indicator the moment you ask — retrieval and reranking happen before the model can produce
+  a single token, which can take several seconds; better to show that it's working than a
+  silent blank cursor
 
 ## Hardware
 
@@ -135,14 +139,18 @@ If your corpus is biblical-studies material, add a local Bible translation and q
 that name a specific reference get grounded in the actual primary text — not just secondary
 commentary that mentions it, and not the model's own memory of a different translation.
 
-**1. Get a local translation shaped like the [WEB Bible GitHub mirror](https://github.com/TehShrike/world-english-bible)**
-(or any translation in the same layout): one folder per book (`deuteronomy`, `1-corinthians`,
-...), each containing `chapter-N.md` files with verses marked `**<superscript-number>**
-text`.
+**1. Get a translation in standard USFM format** — one file per book, named with the usual
+3-letter USFM book ID (`GEN.usfm`, `1CO.usfm`, `PSA.usfm`, ...), which is how most Bible
+translations are distributed. The **[Berean Standard Bible](https://github.com/BSB-publishing/bsb2usfm)**
+(Releases → `BSB_usfm.zip`) is a solid free default: modern, literal, public domain, and —
+unlike most public-domain options — it follows the Dead Sea Scrolls/Septuagint reading at
+disputed passages (e.g. Deut 32:8's "sons of God" rather than the Masoretic "sons of
+Israel") instead of only ever the traditional Masoretic text.
 
-**2. Point `RAG_BIBLE_PATH` at it** in `local_settings.py`:
+**2. Point `RAG_BIBLE_PATH` at the folder of `.usfm` files** in `local_settings.py`:
 ```python
-RAG_BIBLE_PATH = "/path/to/your/bible-translation/WEB"
+RAG_BIBLE_PATH = "/path/to/your/bible-translation/BSB"
+RAG_BIBLE_TRANSLATION = "BSB"  # short label shown in citations — defaults to "Bible"
 ```
 
 **3. Ask normally** — "What does Deut 32:8-9 say?", "Explain 1 Cor 15:3-4", "Read Psalm 82 to
