@@ -5,6 +5,14 @@ documents**, running entirely on hardware you control. LlamaIndex + Ollama + Qdr
 No multi-user auth, no SSO, no per-item permissions, no cloud AI calls — you're the only user,
 you own all the docs, and nothing leaves your machine(s).
 
+Started as a general personal-document assistant, and grew a second life as a genuinely capable
+**biblical-studies research tool**: point it at a corpus of commentary, lecture transcripts, and
+academic papers (a Michael Heiser / Divine Council Worldview / Unseen Realm collection, in the
+install this was built against) and add a local Bible translation, and it can quote the actual
+verse text for any reference you mention — not paraphrase it from the model's own memory of
+whichever translation it happened to see most in training — right alongside your own indexed
+commentary discussing it. See [Verse-aware retrieval](#verse-aware-retrieval-optional) below.
+
 > **⚠️ For research and personal use only.** This assistant can make mistakes, even when it
 > cites a source. Never treat its answers as a source of truth — always check the cited
 > document yourself before relying on anything it tells you.
@@ -24,6 +32,13 @@ you own all the docs, and nothing leaves your machine(s).
   and one malformed document can't take the whole run down with it
 - Runs a "General knowledge" mode too, for questions that aren't about your documents
 - Follows your OS/browser dark mode automatically; every control has a hover tooltip
+- Named workspaces: restrict a question to one slice of your corpus (a topic, a project, a
+  language) via a toggle button, instead of always searching everything — see `SCOPES` in
+  `local_settings.py.example`
+- Optional verse-aware retrieval for a biblical-studies corpus: recognizes a reference like
+  "Deut 32:8-9" in your question and shows the exact translation text as its own citation
+  card, deterministically — not left to the model to recite correctly from memory. See
+  [below](#verse-aware-retrieval-optional)
 
 ## Hardware
 
@@ -114,6 +129,34 @@ python app.py         # open http://127.0.0.1:8100
 `ingest.py` and `app.py` can run at the same time. Re-run `ingest.py` whenever your documents
 change — it only processes what's new or modified.
 
+## Verse-aware retrieval (optional)
+
+If your corpus is biblical-studies material, add a local Bible translation and questions
+that name a specific reference get grounded in the actual primary text — not just secondary
+commentary that mentions it, and not the model's own memory of a different translation.
+
+**1. Get a local translation shaped like the [WEB Bible GitHub mirror](https://github.com/TehShrike/world-english-bible)**
+(or any translation in the same layout): one folder per book (`deuteronomy`, `1-corinthians`,
+...), each containing `chapter-N.md` files with verses marked `**<superscript-number>**
+text`.
+
+**2. Point `RAG_BIBLE_PATH` at it** in `local_settings.py`:
+```python
+RAG_BIBLE_PATH = "/path/to/your/bible-translation/WEB"
+```
+
+**3. Ask normally** — "What does Deut 32:8-9 say?", "Explain 1 Cor 15:3-4", "Read Psalm 82 to
+me" all resolve. Full names, common abbreviations, and whole-chapter references (no verse
+number) all work; see `bible.py` for the recognized book aliases.
+
+**Why a separate citation card instead of just adding it to the prompt:** it *is* added to the
+model's context too, so its prose can discuss the passage accurately — but models have a
+strong prior toward whichever translation (NIV, ESV, KJV...) they saw most in training, and
+will sometimes recite that from memory instead of the text actually provided, even when the
+system prompt explicitly says not to (observed repeatedly with `qwen3:14b` on well-known
+passages). The citation card is rendered straight from the file on disk, so what you see there
+is guaranteed correct regardless of what the model's prose says.
+
 ## Files
 
 | File | What it does |
@@ -125,6 +168,7 @@ change — it only processes what's new or modified.
 | `prompts.py` | System prompts, templated with your assistant's name. |
 | `ingest.py` | Reads your folders → chunks → embeds → Qdrant. Incremental, crash-resilient, retries transient network errors. |
 | `app.py` | The web chat: FastAPI + SSE streaming, citations, history, confidence warnings. |
+| `bible.py` | Optional verse-aware retrieval — see [Verse-aware retrieval](#verse-aware-retrieval-optional). No-ops entirely if `RAG_BIBLE_PATH` isn't set. |
 | `db.py` | SQLite: conversation history + a log of any files that failed to index. |
 | `golden_eval.py` | Regression testing — snapshot retrieval quality, diff after a pipeline change. See `golden_questions.json.example`. |
 | `test_models.py` | Side-by-side comparison of two Ollama models. |
