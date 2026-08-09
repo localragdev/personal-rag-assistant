@@ -193,8 +193,6 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
             f"of the indexed document library): {attachment.get('filename', 'attachment')}\n\n"
             + attachment["text"]
         )
-    # /no_think disables qwen3's reasoning chain — skips the internal monologue
-    # and goes straight to the answer, cutting response time roughly in half.
     # History carries only the raw Q/A text of prior turns — not their retrieved doc
     # excerpts — so the prompt doesn't balloon with duplicate context every turn.
     messages = [{"role": "system", "content": system_content}]
@@ -205,10 +203,17 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
             messages.append({"role": "user", "content": qtext})
         if atext:
             messages.append({"role": "assistant", "content": atext})
-    messages.append({"role": "user", "content": f"/no_think\n\n{question}"})
+    messages.append({"role": "user", "content": question})
     req = urllib.request.Request(
         config.OLLAMA_BASE_URL + "/api/chat",
-        data=json.dumps({"model": config.ANSWER_MODEL, "messages": messages,
+        # think=False via the API param, not an in-prompt "/no_think" instruction —
+        # the latter was silently unreliable: qwen3:14b would still emit a full
+        # chain-of-thought "thinking" segment (invisible to the user, since only
+        # `content` is streamed to the UI) before any real answer content, measured
+        # adding 20+ seconds of dead air per query. The API param is honored
+        # correctly (verified directly against Ollama: empty thinking field,
+        # immediate content).
+        data=json.dumps({"model": config.ANSWER_MODEL, "messages": messages, "think": False,
                          "stream": True, "options": {"temperature": 0.2}}).encode(),
         headers={"Content-Type": "application/json"})
     answer = ""

@@ -56,11 +56,13 @@ def _generate_full_answer(context: str, question: str, config, SYSTEM: str) -> s
     """Non-streaming Ollama call — only used with --full."""
     messages = [
         {"role": "system", "content": SYSTEM + "\n\nDocument excerpts:\n\n" + context},
-        {"role": "user", "content": f"/no_think\n\n{question}"},
+        {"role": "user", "content": question},
     ]
     req = urllib.request.Request(
         config.OLLAMA_BASE_URL + "/api/chat",
-        data=json.dumps({"model": config.ANSWER_MODEL, "messages": messages,
+        # think=False via the API param — see app.py's stream_answer() for why the
+        # in-prompt "/no_think" convention this replaced was unreliable.
+        data=json.dumps({"model": config.ANSWER_MODEL, "messages": messages, "think": False,
                          "stream": False, "options": {"temperature": 0.2}}).encode(),
         headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=300) as resp:
