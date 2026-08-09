@@ -2,6 +2,8 @@ llama-index-core
 llama-index-vector-stores-qdrant
 llama-index-embeddings-ollama
 llama-index-postprocessor-flag-embedding-reranker
+FlagEmbedding  # not pulled in automatically by the postprocessor package above, but required by it
+transformers<5  # 5.x removed tokenizer.prepare_for_model, which FlagEmbedding's reranker calls directly
 qdrant-client<1.19  # 1.19.0 dropped IDF_EMBEDDING_MODELS, breaking llama-index-vector-stores-qdrant 0.10.2's import
 fastapi
 uvicorn
