@@ -77,7 +77,7 @@ def run_all(full: bool = False) -> dict:
     results = {}
     for q in questions:
         t0 = time.time()
-        context, sources, top = retrieve(q["question"], scope=q.get("scope"))
+        context, sources, top, _verses = retrieve(q["question"], scope=q.get("scope"))
         context_hash = hashlib.sha256(context.encode()).hexdigest()[:12]
         snap = {
             "question": q["question"],

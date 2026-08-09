@@ -25,6 +25,13 @@
 # substring against each source's file path):
 # SCOPES = [{"key": "recipes", "label": "Recipes Only", "icon": "🍳", "match": "Recipes"}]
 
+# Verse-aware retrieval (optional, useful for a biblical-studies corpus): point this
+# at a local Bible translation shaped like the WEB GitHub mirror (one folder per book,
+# "chapter-N.md" files inside). When set, a question naming a reference like "Deut
+# 32:8-9" gets the actual verse text looked up and shown as its own citation card,
+# alongside whatever your indexed commentary/notes say about it. See bible.py.
+# RAG_BIBLE_PATH = "/path/to/your/bible-translation/WEB"
+
 # Lets the chat UI's "Run Code" button actually execute code on this machine.
 # Off by default for a real reason — read the README's "Code execution" section
 # before turning this on.

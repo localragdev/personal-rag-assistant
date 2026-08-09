@@ -29,6 +29,7 @@ from llama_index.vector_stores.qdrant import QdrantVectorStore
 from llama_index.embeddings.ollama import OllamaEmbedding
 from llama_index.postprocessor.flag_embedding_reranker import FlagEmbeddingReranker
 from qdrant_client.models import Filter, FieldCondition, MatchText
+import bible
 import config
 import db
 from prompts import SYSTEM, SYSTEM_FREE  # noqa: F401 — SYSTEM_FREE used by test_models.py
@@ -102,6 +103,25 @@ def retrieve(question: str, scope: str | None = None):
     context = "\n\n---\n\n".join(
         f"[Source: {n.metadata.get('file_name', 'document')}]\n{n.get_content()}"
         for n in nodes)
+
+    # Verse-aware retrieval: if the question names a specific reference (e.g. "Deut
+    # 32:8-9"), pull the actual primary-source text so the model reads it directly
+    # instead of only ever seeing secondary commentary that mentions it. Bonus on top
+    # of normal RAG, never a dependency of it — silently absent when config.BIBLE_PATH
+    # isn't set or the reference doesn't resolve.
+    #
+    # verses is returned separately and rendered as its own block in the UI rather than
+    # trusted to the model's prose — models have a strong prior toward whichever
+    # translation (NIV/ESV/KJV) they saw most in training and will sometimes recite
+    # that from memory instead of the WEB text actually provided, even when the system
+    # prompt explicitly says not to (observed with qwen3:14b on well-known passages).
+    # It's still included in `context` below so the model can *discuss* it accurately;
+    # the UI block is what guarantees the user sees the real text regardless.
+    verses = bible.lookup_all(question)
+    if verses:
+        verse_context = "\n\n---\n\n".join(f"[Source: WEB Bible]\n{bible.format_for_context(v)}" for v in verses)
+        context = verse_context + ("\n\n---\n\n" + context if context else "")
+
     seen, sources = set(), []
     for n in nodes:
         key = (n.metadata.get("file_name", "?"),
@@ -110,7 +130,7 @@ def retrieve(question: str, scope: str | None = None):
             seen.add(key)
             sources.append(_parse_source(n))
     top = round(max((n.score or 0) for n in nodes), 3) if nodes else 0.0
-    return context, sources, top
+    return context, sources, top, verses
 
 
 MAX_HISTORY_TURNS = 10  # prior Q&A pairs sent for conversation context
@@ -125,9 +145,9 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
 
     if free:
         system_content = SYSTEM_FREE
-        sources, top = [], 0.0
+        sources, top, verses = [], 0.0, []
     else:
-        context, sources, top = retrieve(question, scope=scope)
+        context, sources, top, verses = retrieve(question, scope=scope)
         system_content = SYSTEM + "\n\nDocument excerpts:\n\n" + context
     # Ad-hoc attachment: extracted at upload time (see /api/attach), never written to
     # Qdrant or the manifest — it exists only in this conversation's messages, not the
@@ -170,7 +190,7 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
                 break
 
     db.save_message(conversation_id, len(history), question, answer, free, scope, top, sources)
-    yield f"data: {json.dumps({'done': True, 'sources': sources, 'top': top, 'conversation_id': conversation_id})}\n\n"
+    yield f"data: {json.dumps({'done': True, 'sources': sources, 'verses': verses, 'top': top, 'conversation_id': conversation_id})}\n\n"
 
 
 app = FastAPI(title=config.ASSISTANT_NAME)
@@ -429,6 +449,7 @@ function appendTurnSkeleton(displayQ, rawQ) {
     '<button class="cbtn reviewbtn copy-sources-btn" title="Copy the list of cited sources to your clipboard" style="display:none">\\uD83D\\uDCC4 Copy Sources</button>' +
     '<button class="cbtn reviewbtn regen-btn" title="Ask this same question again as a new answer below (does not replace this one)" style="display:none">\\uD83D\\uDD01 Regenerate</button>' +
     '<div class="turn-confidence"></div>' +
+    '<div class="citations turn-verses"></div>' +
     '<div class="citations turn-citations"></div>';
   turn.querySelector('.turn-q').textContent = displayQ;
   conv.appendChild(turn);
@@ -436,6 +457,7 @@ function appendTurnSkeleton(displayQ, rawQ) {
     turn: turn,
     ansEl: turn.querySelector('.turn-ans'),
     confEl: turn.querySelector('.turn-confidence'),
+    verseEl: turn.querySelector('.turn-verses'),
     citEl: turn.querySelector('.turn-citations'),
     copyBtn: turn.querySelector('.copy-turn-btn'),
     copySourcesBtn: turn.querySelector('.copy-sources-btn'),
@@ -454,9 +476,10 @@ function sourcesToText(sources) {
   }).join('\\n');
 }
 
-function finalizeTurn(refs, text, sources, top, free) {
+function finalizeTurn(refs, text, sources, top, free, verses) {
   refs.ansEl.dataset.raw = text;
   refs.ansEl.innerHTML = renderWithCodeBlocks(text);
+  renderVerses(refs.verseEl, verses);
   renderSources(refs.citEl, sources);
   renderConfidence(refs.confEl, top, free, (sources || []).length > 0);
   refs.copyBtn.style.display = 'inline-block';
@@ -579,6 +602,20 @@ function renderConfidence(el, top, free, hasSources) {
   }
   el.textContent = '\\u26A0\\uFE0F Low confidence \\u2014 this answer may not be well grounded in your documents.';
   el.classList.add('show');
+}
+
+function renderVerses(el, verses) {
+  // Deterministic, exact translation text — rendered straight from what was looked up
+  // on the server, never from the model's own prose (see retrieve() in app.py for why:
+  // models tend to recite whatever translation they saw most in training instead of
+  // the one actually provided, even a well-instructed one, on famous passages).
+  if (!verses || !verses.length) { el.innerHTML = ''; return; }
+  el.innerHTML = verses.map(v =>
+    '<div class="cite-card">' +
+    '<div class="cite-title">\\uD83D\\uDCD6 ' + escHtml(v.ref) + ' <span class="cite-type">WEB</span></div>' +
+    '<div style="margin-top:6px;white-space:pre-line">' + escHtml(v.text) + '</div>' +
+    '</div>'
+  ).join('');
 }
 
 function renderSources(el, sources) {
@@ -807,7 +844,7 @@ async function sendQuestion(q) {
           text += d.t;
           refs.ansEl.innerHTML = escHtml(text) + '<span class="cursor"></span>';
         } else if (d.done) {
-          finalizeTurn(refs, text, d.sources, d.top, freeMode);
+          finalizeTurn(refs, text, d.sources, d.top, freeMode, d.verses);
           history.push({q, a: text});
           if (d.conversation_id) conversationId = d.conversation_id;
         }
