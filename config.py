@@ -112,6 +112,10 @@ EXTRA_EXCLUDE_DIRS: list[str] = (
 # bonus on top of normal retrieval, never a dependency of it.
 BIBLE_PATH      = _get("RAG_BIBLE_PATH", None)
 BIBLE_TRANSLATION = _get("RAG_BIBLE_TRANSLATION", "Bible")  # short label shown in citations, e.g. "BSB"
+# A bare chapter reference with no verse number (e.g. "Deuteronomy 32") is skipped if the
+# chapter has more verses than this — see the comment in bible.py's lookup(). Specific
+# verses/ranges are never capped, only whole-chapter dumps.
+BIBLE_MAX_CHAPTER_VERSES = int(_get("RAG_BIBLE_MAX_CHAPTER_VERSES", "15"))
 
 HOST            = _get("RAG_HOST", "127.0.0.1")
 PORT            = int(_get("RAG_PORT", "8100"))

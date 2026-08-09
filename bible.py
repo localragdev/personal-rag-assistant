@@ -237,6 +237,16 @@ def lookup(book_key: str, chapter: int, verse_start: int | None, verse_end: int 
         return None
 
     if verse_start is None:
+        # A bare chapter reference ("Deuteronomy 32") with no verse number is usually a
+        # broad "tell me about..." question, not a request for the primary text verbatim
+        # — the already-retrieved commentary answers that better than a wall of raw
+        # scripture would. Dumping a full long chapter (measured: 52 verses, ~1700
+        # tokens for Deut 32) roughly doubled the prompt size and made a fast retrieve()
+        # look like a slow response, since the model still has to process every one of
+        # those extra tokens before it can start answering. Specific verses/ranges
+        # (the actually valuable case — exact quotation) are never capped.
+        if len(verses) > config.BIBLE_MAX_CHAPTER_VERSES:
+            return None
         selected = sorted(verses.items())
         label = f"{_display_name(book_key)} {chapter}"
     else:
