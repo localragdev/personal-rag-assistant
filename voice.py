@@ -104,12 +104,18 @@ def synthesize(text: str) -> bytes:
     """Synthesize `text` to a complete WAV file (in memory, returned as bytes).
     `text` is expected to be markdown (as the chat answers are) — stripped to plain
     prose first so Piper doesn't read out asterisks, hashes, and bullet dashes."""
+    from piper.config import SynthesisConfig
+
     text = strip_markdown(text)
     voice = _get_piper()
+    # length_scale is a duration multiplier — >1.0 stretches (slower), <1.0 compresses
+    # (faster). Piper's own default is 1.0; config.TTS_LENGTH_SCALE defaults higher
+    # since 1.0 read as noticeably fast in practice.
+    syn_config = SynthesisConfig(length_scale=config.TTS_LENGTH_SCALE)
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav_file:
         header_set = False
-        for chunk in voice.synthesize(text):
+        for chunk in voice.synthesize(text, syn_config=syn_config):
             if not header_set:
                 wav_file.setnchannels(chunk.sample_channels)
                 wav_file.setsampwidth(chunk.sample_width)
