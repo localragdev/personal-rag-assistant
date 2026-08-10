@@ -30,6 +30,35 @@ _MD_BULLET = re.compile(r"^\s*[-*+]\s+", re.MULTILINE)
 _MD_ORDERED = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
 _MD_HRULE = re.compile(r"^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)
 
+# Piper (like most TTS engines) segments text into sentences for prosody — each segment
+# gets its own intonation contour (falling pitch at the end, a pause after). It treats
+# every period as a sentence boundary, so abbreviations fool it badly: "Michael S. Heiser"
+# gets read as two sentences ("Michael S." / "Heiser..."), and "holds a Ph.D. in Hebrew"
+# splits into "holds a Ph.D." / "in Hebrew...", starting the second half mid-clause with
+# sentence-initial intonation on a lowercase continuation. That mismatched, chopped-up
+# prosody is what actually sounds "unintelligible" — confirmed by tracing a real answer's
+# audio: the bad-sounding stretch (18-24s) lined up exactly with a Ph.D./middle-initial
+# split, not any audio corruption. Fix at the text level: drop the period from common
+# abbreviations and from a single capital letter followed by another capitalized word
+# (the middle-initial pattern) before synthesis.
+_ABBREVIATIONS = [
+    "Ph.D.", "M.D.", "B.A.", "M.A.", "LL.B.", "D.D.S.",
+    "Mr.", "Mrs.", "Ms.", "Dr.", "Jr.", "Sr.", "St.", "Prof.",
+    "e.g.", "i.e.", "etc.", "vs.", "approx.", "no.", "No.",
+]
+_ABBREV_RE = re.compile(
+    "|".join(re.escape(a) for a in sorted(_ABBREVIATIONS, key=len, reverse=True))
+)
+# "Michael S. Heiser" -> "Michael S Heiser" — a lone capital letter immediately followed
+# by ". " and another capitalized word is a middle initial, not a sentence end.
+_MIDDLE_INITIAL_RE = re.compile(r"\b([A-Z])\.(?=\s+[A-Z])")
+
+
+def _fix_abbreviations(text: str) -> str:
+    text = _ABBREV_RE.sub(lambda m: m.group(0).replace(".", ""), text)
+    text = _MIDDLE_INITIAL_RE.sub(r"\1", text)
+    return text
+
 
 def strip_markdown(text: str) -> str:
     text = _MD_CODE_FENCE.sub(" ", text)
@@ -43,6 +72,7 @@ def strip_markdown(text: str) -> str:
     text = _MD_BOLD_ITALIC.sub(r"\2", text)
     text = _MD_BOLD.sub(r"\2", text)
     text = _MD_ITALIC.sub(r"\2", text)
+    text = _fix_abbreviations(text)
     return " ".join(text.split())
 
 
