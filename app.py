@@ -52,6 +52,23 @@ Settings.embed_model = OllamaEmbedding(model_name=config.EMBED_MODEL,
                                        base_url=config.OLLAMA_BASE_URL)
 
 _client    = qdrant_client.QdrantClient(url=config.QDRANT_URL)
+
+# Single-user tool: only one generation should ever be running against Ollama at a time.
+# Without this, a reloaded page (or a second question sent before the first finished)
+# abandons the client side of a still-streaming request, but nothing tells Ollama to
+# stop — the old generation keeps running to completion in the background, occupying
+# Ollama's one generation slot and fighting the new one for GPU time.
+#
+# Each generation captures the current counter value as its own "ticket" and, after
+# every token, checks whether it's still the latest — if not, it closes its own Ollama
+# connection and stops, from its own thread. That's the important bit: an EARLIER
+# attempt at this closed the *other* generation's connection cross-thread, which turned
+# out not to reliably interrupt a blocked socket read (confirmed directly — both
+# connections stayed ESTABLISHED, actively fighting for GPU, instead of the old one
+# actually stopping). Voluntary self-abort avoids that class of bug entirely; simple
+# int increment/compare is safe enough here without a lock (GIL covers atomicity, and
+# the failure mode of a rare race is one extra token generated, not a stuck state).
+_generation_ticket = 0
 _vstore    = QdrantVectorStore(client=_client, collection_name=config.COLLECTION)
 _retriever = VectorStoreIndex.from_vector_store(_vstore).as_retriever(
     similarity_top_k=config.RETRIEVE_K)
@@ -227,10 +244,22 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
         data=json.dumps({"model": config.ANSWER_MODEL, "messages": messages, "think": False,
                          "stream": True, "options": {"temperature": 0.2}}).encode(),
         headers={"Content-Type": "application/json"})
+    global _generation_ticket
+    _generation_ticket += 1
+    my_ticket = _generation_ticket
+
     answer = ""
     perf = {}
-    with urllib.request.urlopen(req, timeout=300) as resp:
+    superseded = False
+    resp = urllib.request.urlopen(req, timeout=300)
+    try:
         for raw in resp:
+            if _generation_ticket != my_ticket:
+                # A newer question has been asked since this one started — stop
+                # generating for an answer nobody's waiting for anymore, rather than
+                # run to completion unseen and fight the new one for GPU time.
+                superseded = True
+                break
             if not raw.strip():
                 continue
             chunk = json.loads(raw)
@@ -251,6 +280,11 @@ def stream_answer(question: str, free: bool = False, scope: str | None = None,
                         "prompt_tokens": chunk.get("prompt_eval_count"),
                     }
                 break
+    finally:
+        resp.close()  # always safe here — always called from this generation's own thread
+
+    if superseded:
+        return
 
     db.save_message(conversation_id, len(history), question, answer, free, scope, top, sources)
     yield f"data: {json.dumps({'done': True, 'sources': sources, 'verses': verses, 'top': top, 'perf': perf, 'conversation_id': conversation_id})}\n\n"
@@ -963,6 +997,11 @@ function setStreamingUI(streaming) {
 function handleAskClick() {
   if (isStreaming) {
     if (currentAbortController) currentAbortController.abort();
+    // Aborting the fetch only stops the client from listening — the server keeps
+    // generating against Ollama otherwise (see stream_answer() in app.py). Tell it
+    // to actually stop too, so clicking Stop frees the GPU right away instead of
+    // burning cycles on an answer nobody's waiting for anymore.
+    fetch('/api/cancel', {method: 'POST'}).catch(() => {});
   } else {
     ask();
   }
@@ -1345,6 +1384,17 @@ async def attach_file(file: UploadFile = File(...)):
     if truncated:
         text = text[:MAX_ATTACHMENT_CHARS]
     return JSONResponse({"filename": file.filename, "text": text, "truncated": truncated})
+
+
+@app.post("/api/cancel")
+def cancel_generation():
+    """Invalidates whatever generation is currently running (if any) — used when the
+    user clicks Stop, so the server-side generation actually halts on its next token
+    instead of running to completion unseen. See _generation_ticket. Safe to call even
+    if nothing is currently generating."""
+    global _generation_ticket
+    _generation_ticket += 1
+    return JSONResponse({"ok": True})
 
 
 @app.post("/api/transcribe")

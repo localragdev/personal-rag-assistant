@@ -4,12 +4,46 @@ this project. Models are loaded lazily on first use and cached in module globals
 loading is a real (sub-second, but non-trivial) cost you don't want on every request.
 """
 import io
+import re
 import wave
 
 import config
 
 _whisper_model = None
 _piper_voice = None
+
+# Answers are markdown (see prompts.py's SYSTEM: "Format all responses using markdown").
+# That's right for on-screen rendering but wrong for TTS — Piper doesn't know "**" means
+# emphasis, it just reads "asterisk asterisk" literally, along with every #, >, -, `, [](),
+# and --- in the text. Strip markdown syntax down to plain, speakable prose before
+# synthesis; the visual answer (rendered in the browser) is untouched, this only affects
+# what gets read aloud.
+_MD_CODE_FENCE = re.compile(r"```.*?```", re.DOTALL)
+_MD_INLINE_CODE = re.compile(r"`([^`]+)`")
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_MD_BOLD_ITALIC = re.compile(r"(\*\*\*|___)(.+?)\1")
+_MD_BOLD = re.compile(r"(\*\*|__)(.+?)\1")
+_MD_ITALIC = re.compile(r"(\*|_)(.+?)\1")
+_MD_HEADER = re.compile(r"^\s{0,3}#{1,6}\s+", re.MULTILINE)
+_MD_BLOCKQUOTE = re.compile(r"^\s{0,3}>\s?", re.MULTILINE)
+_MD_BULLET = re.compile(r"^\s*[-*+]\s+", re.MULTILINE)
+_MD_ORDERED = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
+_MD_HRULE = re.compile(r"^\s{0,3}(-{3,}|\*{3,}|_{3,})\s*$", re.MULTILINE)
+
+
+def strip_markdown(text: str) -> str:
+    text = _MD_CODE_FENCE.sub(" ", text)
+    text = _MD_HRULE.sub(" ", text)
+    text = _MD_HEADER.sub("", text)
+    text = _MD_BLOCKQUOTE.sub("", text)
+    text = _MD_BULLET.sub("", text)
+    text = _MD_ORDERED.sub("", text)
+    text = _MD_LINK.sub(r"\1", text)
+    text = _MD_INLINE_CODE.sub(r"\1", text)
+    text = _MD_BOLD_ITALIC.sub(r"\2", text)
+    text = _MD_BOLD.sub(r"\2", text)
+    text = _MD_ITALIC.sub(r"\2", text)
+    return " ".join(text.split())
 
 
 def _get_whisper():
@@ -37,7 +71,10 @@ def transcribe(audio_path: str) -> str:
 
 
 def synthesize(text: str) -> bytes:
-    """Synthesize `text` to a complete WAV file (in memory, returned as bytes)."""
+    """Synthesize `text` to a complete WAV file (in memory, returned as bytes).
+    `text` is expected to be markdown (as the chat answers are) — stripped to plain
+    prose first so Piper doesn't read out asterisks, hashes, and bullet dashes."""
+    text = strip_markdown(text)
     voice = _get_piper()
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav_file:
