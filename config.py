@@ -124,9 +124,9 @@ STT_MODEL       = _get("RAG_STT_MODEL", "small")  # faster-whisper model size
 TTS_VOICE_PATH  = _get("RAG_TTS_VOICE_PATH",
                        os.path.join(os.path.dirname(__file__), "voices", "en_US-ryan-medium.onnx"))
 # Speech rate — duration multiplier, Piper's own default is 1.0. 1.0 read as noticeably
-# fast in practice; 1.15 (~15% slower) is a better default. Raise for slower/clearer,
-# lower (toward 1.0) for faster.
-TTS_LENGTH_SCALE = float(_get("RAG_TTS_LENGTH_SCALE", "1.15"))
+# fast in practice; 1.15 read as too slow. 1.08 (~8% slower) is the landed default. Raise
+# for slower/clearer, lower (toward 1.0) for faster.
+TTS_LENGTH_SCALE = float(_get("RAG_TTS_LENGTH_SCALE", "1.08"))
 
 HOST            = _get("RAG_HOST", "127.0.0.1")
 PORT            = int(_get("RAG_PORT", "8100"))
